@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.70](https://github.com/iOfficeAI/AionCore/compare/v0.1.69...v0.1.70) (2026-08-19)
+
+
+### Features
+
+* **monitor:** back explorer drag-transfer with fs/copy and fs/move ([#877](https://github.com/iOfficeAI/AionCore/issues/877)) ([85670aa](https://github.com/iOfficeAI/AionCore/commit/85670aa2ebd7bdda180e89bec07f6158d101f7ef))
+
+
+### Bug Fixes
+
+* **agent:** pair native media blocks with a link to the same file ([#876](https://github.com/iOfficeAI/AionCore/issues/876)) ([da91f82](https://github.com/iOfficeAI/AionCore/commit/da91f826bbfdde21e415e9f6080a53075479f729))
+* **antigravity:** route Team over the CLI, which is what agy was already using ([#881](https://github.com/iOfficeAI/AionCore/issues/881)) ([70781cc](https://github.com/iOfficeAI/AionCore/commit/70781ccb890ef1aa0d60f11ad29d3f852eb20715))
+* **app:** bound the graceful-shutdown tail so the data-dir instance lock is released ([#884](https://github.com/iOfficeAI/AionCore/issues/884)) ([1e20ab4](https://github.com/iOfficeAI/AionCore/commit/1e20ab46f56d92237f6548a67fbd05abdef20726))
+* **app:** reuse the app-level ConversationService in build_cron_state ([#885](https://github.com/iOfficeAI/AionCore/issues/885)) ([9182eaa](https://github.com/iOfficeAI/AionCore/commit/9182eaaf1f9a1f9fe024676dbb1ba876b40ccf93))
+
 ## [0.1.69](https://github.com/iOfficeAI/AionCore/compare/v0.1.68...v0.1.69) (2026-08-18)
 
 
