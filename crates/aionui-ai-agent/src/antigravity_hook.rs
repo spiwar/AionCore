@@ -99,11 +99,30 @@ pub fn write_hooks_json(workspace: &Path, hook_binary: &Path) -> std::io::Result
 /// (it knows the workspace, not where AionUi's binary lives). Handing it the
 /// prepared body lets it restore the gate when the user asks for it back.
 pub fn hooks_json_body(hook_binary: &Path) -> String {
-    // A COMMAND LINE, not a bare path: agy word-splits it and honours double
-    // quotes (verified against 1.1.8, including a path containing spaces).
-    // Without the subcommand agy would launch the whole backend; without the
-    // quotes any install path with a space would break word splitting.
-    let command = format!("\"{}\" {HOOK_SUBCOMMAND}", hook_binary.to_string_lossy());
+    // A COMMAND LINE, not a bare path: agy word-splits it and runs it through
+    // `cmd /c` on Windows. Two Windows quirks made the previous `"\path" sub`
+    // form fail:
+    //
+    //   1. `std::fs::canonicalize` returns a verbatim `\\?\C:\…` path; `cmd.exe`
+    //      cannot launch it ("not recognized" → UNKNOWN_UPSTREAM_ERROR).
+    //   2. `cmd /c` strips the closing quote of a quoted <path> when trailing
+    //      args follow, so `"C:\…\aioncore.exe" antigravity-hook` loses its
+    //      closing quote and dies the same way.
+    //
+    // `to_hook_command_path` therefore emits the path UNQUOTED on Windows. The
+    // bundled install path is space-free, so no quoting is needed — and
+    // unquoted backslashes run fine under `cmd /c`. Non-Windows keeps the
+    // double quotes (POSIX paths can contain spaces; shells honour them).
+    let command = {
+        #[cfg(windows)]
+        {
+            format!("{} {HOOK_SUBCOMMAND}", to_hook_command_path(hook_binary))
+        }
+        #[cfg(not(windows))]
+        {
+            format!("\"{}\" {HOOK_SUBCOMMAND}", to_hook_command_path(hook_binary))
+        }
+    };
     let body = serde_json::json!({
         AntigravityHookConfig::HOOK_NAME: {
             "enabled": true,
@@ -117,6 +136,30 @@ pub fn hooks_json_body(hook_binary: &Path) -> String {
         }
     });
     serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Render `hook_binary` for use inside the hook's `command` line.
+///
+/// On Windows, `std::fs::canonicalize` returns a verbatim `\\?\C:\…` path that
+/// `cmd.exe` — which agy uses to launch the PreToolUse hook — cannot run, so the
+/// hook dies with "'\\?\C:\…' is not recognized" and every tool call fails with
+/// UNKNOWN_UPSTREAM_ERROR. Strip the prefix so the path launches normally.
+///
+/// ponytail: only the `\\?\` prefix is handled. UNC paths (`\\?\UNC\…`) and
+/// space-containing install paths are not — the bundled binary is local and
+/// space-free. Add a branch if a Windows install ever ships either.
+fn to_hook_command_path(hook_binary: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let s = hook_binary.to_string_lossy();
+        s.strip_prefix(r"\\?\")
+            .unwrap_or(&s)
+            .to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        hook_binary.to_string_lossy().into_owned()
+    }
 }
 
 #[cfg(test)]
@@ -172,11 +215,14 @@ mod tests {
         assert_eq!(entry["PreToolUse"][0]["matcher"], "*");
         assert_eq!(entry["PreToolUse"][0]["hooks"][0]["type"], "command");
         // A COMMAND LINE, not a bare path: without the subcommand agy would
-        // launch the whole backend instead of the hook.
-        assert_eq!(
-            entry["PreToolUse"][0]["hooks"][0]["command"],
-            "\"/opt/aionui/backend\" antigravity-hook"
-        );
+        // launch the whole backend instead of the hook. On Windows the path is
+        // emitted unquoted (space-free) so `cmd /c` keeps it intact; on other
+        // platforms it is double-quoted to guard spaces.
+        #[cfg(windows)]
+        let expected = "/opt/aionui/backend antigravity-hook";
+        #[cfg(not(windows))]
+        let expected = "\"/opt/aionui/backend\" antigravity-hook";
+        assert_eq!(entry["PreToolUse"][0]["hooks"][0]["command"], expected);
 
         // The decision must never be baked into the file: AionUi owns it at
         // runtime. A literal allow/deny here would silently bypass the user.
@@ -184,6 +230,7 @@ mod tests {
         assert!(!raw.contains("\"deny\""), "policy leaked into hooks.json");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn an_install_path_with_spaces_stays_one_argument() {
         // agy word-splits `command` and honours double quotes (verified). An
@@ -228,5 +275,64 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         remove_hooks_json(dir.path());
         assert!(!dir.path().join(".agents/hooks.json").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_prefix_is_stripped_from_the_hook_command() {
+        // std::fs::canonicalize() yields a `\\?`-prefixed path on Windows; cmd.exe
+        // cannot launch such a path. The written command must drop the prefix and
+        // stay unquoted — `cmd /c` would otherwise drop the closing quote of a
+        // quoted path and fail.
+        let dir = tempfile::tempdir().unwrap();
+        let verbatim = Path::new(r"\\?\C:\Users\me\AppData\Local\Programs\AionUi\resources\bundled-aioncore\win32-x64\aioncore.exe");
+        write_hooks_json(dir.path(), verbatim).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join(".agents/hooks.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let command = v[AntigravityHookConfig::HOOK_NAME]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !command.contains(r"\\?\"),
+            "verbatim prefix must not reach the hook command, got: {command}"
+        );
+        assert!(
+            !command.starts_with('"') && !command.ends_with('"'),
+            "hook command must be unquoted on Windows so cmd /c does not drop the closing quote, got: {command}"
+        );
+        assert_eq!(
+            command,
+            r"C:\Users\me\AppData\Local\Programs\AionUi\resources\bundled-aioncore\win32-x64\aioncore.exe antigravity-hook"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_can_launch_the_written_hook_command() {
+        // Reproduces the runtime launch exactly: agy hands the command to
+        // `cmd /c`, and a trailing-arg quoted path would lose its closing quote
+        // and fail with "not recognized". The emitted command must actually run.
+        // Skipped on machines without the bundled binary at the expected path.
+        let dir = tempfile::tempdir().unwrap();
+        let install = Path::new(r"C:\Users\cun18\AppData\Local\Programs\AionUi\resources\bundled-aioncore\win32-x64\aioncore.exe");
+        write_hooks_json(dir.path(), install).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join(".agents/hooks.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let command = v[AntigravityHookConfig::HOOK_NAME]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let exe = command.split(' ').next().unwrap();
+        if std::path::Path::new(exe).exists() {
+            let status = std::process::Command::new("cmd")
+                .args(["/c", command])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("cmd must run");
+            assert!(
+                status.status.success(),
+                "cmd /c must succeed launching the hook command, got: {}",
+                String::from_utf8_lossy(&status.stderr)
+            );
+        }
     }
 }
